@@ -1,9 +1,10 @@
 """FastAPI application exposing Anchor as a service.
 
 Endpoints:
-  POST /query           — ask a question, get a cited answer
-  POST /ingest/text     — index a raw text payload under a doc_id
-  GET  /health          — basic readiness probe
+  POST /query              — ask a question, get a cited answer
+  POST /ingest/text        — index a raw text payload under a doc_id
+  GET  /health             — basic readiness probe
+  GET  /diagnostics/cache  — inspect semantic-cache effectiveness
 
 Design choices:
   - Singleton pipeline/retriever/generator instantiated at startup. This
@@ -52,6 +53,7 @@ async def lifespan(app: FastAPI):
 
     state = AppState()
     state.pipeline = IngestionPipeline()
+
     # The retriever shares the same VectorStore + BM25 instances created
     # inside the pipeline so that newly ingested docs are immediately
     # queryable without a restart.
@@ -72,7 +74,10 @@ async def lifespan(app: FastAPI):
     )
 
     app.state.singletons = state
-    log.info("anchor_ready", indexed_chunks=state.pipeline.vector_store.count())
+    log.info(
+        "anchor_ready",
+        indexed_chunks=state.pipeline.vector_store.count(),
+    )
 
     yield
 
@@ -87,17 +92,31 @@ app = FastAPI(
 )
 
 
-def get_state(app_instance: FastAPI = Depends(lambda: app)) -> AppState:  # noqa: B008
+def get_state(
+    app_instance: FastAPI = Depends(lambda: app),  # noqa: B008
+) -> AppState:
     return cast(AppState, app_instance.state.singletons)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
 async def health() -> HealthResponse:
     state = cast(AppState, app.state.singletons)
+
     return HealthResponse(
         status="ok",
         indexed_chunks=state.pipeline.vector_store.count(),
     )
+
+
+@app.get(
+    "/diagnostics/cache",
+    response_model=dict[str, int | float],
+    tags=["meta"],
+)
+async def cache_diagnostics() -> dict[str, int | float]:
+    """Return process-lifetime semantic-cache usage statistics."""
+    state = cast(AppState, app.state.singletons)
+    return state.cache.stats()
 
 
 @app.post("/query", response_model=QueryResponse, tags=["rag"])
@@ -108,21 +127,25 @@ async def query(req: QueryRequest) -> QueryResponse:
     try:
         # Embed the question once — reused for cache lookup AND (on miss)
         # for dense retrieval, so we don't pay for two embed calls.
-        question_embedding = state.pipeline.embedder.embed([req.question])[0]
+        question_embedding = state.pipeline.embedder.embed(
+            [req.question]
+        )[0]
 
         # Cache check. On hit, return the stored answer without running
         # retrieval or generation.
         if settings.cache_enabled:
             hit = state.cache.get(question_embedding)
+
             if hit is not None:
                 log.info(
                     "cache_hit",
                     similarity=round(hit.similarity, 4),
                     cached_query=hit.entry.query_text,
                 )
+
                 return QueryResponse(
                     answer=hit.entry.answer,
-                    citations=[],  # cached answers don't re-derive citations
+                    citations=[],
                     diagnostics={
                         "cache_hit": "true",
                         "cache_similarity": f"{hit.similarity:.4f}",
@@ -131,8 +154,14 @@ async def query(req: QueryRequest) -> QueryResponse:
                 )
 
         # Cache miss: run the full pipeline.
-        retrieval = state.retriever.retrieve(req.question, top_k=req.top_k)
-        answer = state.generator.generate(req.question, retrieval.chunks)
+        retrieval = state.retriever.retrieve(
+            req.question,
+            top_k=req.top_k,
+        )
+        answer = state.generator.generate(
+            req.question,
+            retrieval.chunks,
+        )
 
         # Populate cache so subsequent similar queries hit.
         if settings.cache_enabled:
@@ -141,9 +170,17 @@ async def query(req: QueryRequest) -> QueryResponse:
                 query_embedding=question_embedding,
                 answer=answer.answer,
             )
+
     except Exception as e:
-        log.error("query_failed", error=str(e), error_type=type(e).__name__)
-        raise HTTPException(status_code=500, detail="Query failed") from e
+        log.error(
+            "query_failed",
+            error=str(e),
+            error_type=type(e).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Query failed",
+        ) from e
 
     return QueryResponse(
         answer=answer.answer,
@@ -168,17 +205,34 @@ async def query(req: QueryRequest) -> QueryResponse:
         },
     )
 
-@app.post("/ingest/text", response_model=IngestResponse, tags=["ingestion"])
+
+@app.post(
+    "/ingest/text",
+    response_model=IngestResponse,
+    tags=["ingestion"],
+)
 async def ingest_text(req: IngestTextRequest) -> IngestResponse:
     state = cast(AppState, app.state.singletons)
+
     try:
         count = state.pipeline.ingest_text(
             doc_id=req.doc_id,
             text=req.text,
             source_path=req.source_path,
         )
-    except Exception as e:
-        log.error("ingest_failed", error=str(e), error_type=type(e).__name__)
-        raise HTTPException(status_code=500, detail="Ingest failed") from e
 
-    return IngestResponse(doc_id=req.doc_id, chunks_written=count)
+    except Exception as e:
+        log.error(
+            "ingest_failed",
+            error=str(e),
+            error_type=type(e).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Ingest failed",
+        ) from e
+
+    return IngestResponse(
+        doc_id=req.doc_id,
+        chunks_written=count,
+    )
