@@ -47,14 +47,19 @@ class HybridRetriever:
         self.bm25 = bm25 or BM25Index()
         self.embedder = embedder or Embedder()
 
-    def retrieve(self, query: str, top_k: int | None = None) -> RetrievalResult:
+    def retrieve(
+        self, query: str, top_k: int | None = None, *, query_embedding: list[float] | None = None
+    ) -> RetrievalResult:
         """Run hybrid retrieval and return the top-k fused results."""
         settings = get_settings()
-        k = top_k or settings.rerank_top_k
-        retrieval_k = settings.retrieval_top_k
+        k = settings.rerank_top_k if top_k is None else top_k
+        if k <= 0:
+            raise ValueError("top_k must be positive")
+        retrieval_k = max(k, settings.retrieval_top_k)
 
         # Dense: embed once, query vector store.
-        query_embedding = self.embedder.embed([query])[0]
+        if query_embedding is None:
+            query_embedding = self.embedder.embed([query])[0]
         dense_results = self.vector_store.query(embedding=query_embedding, top_k=retrieval_k)
 
         # Sparse: BM25 over the same query string.

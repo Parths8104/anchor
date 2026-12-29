@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY pyproject.toml .
+COPY pyproject.toml README.md .
 COPY src/ ./src/
 RUN pip install -e .
 
@@ -24,7 +24,7 @@ COPY scripts/ ./scripts/
 COPY evals/ ./evals/
 
 # Non-root user for runtime
-RUN useradd --create-home --shell /bin/bash anchor \
+RUN mkdir -p /app/state && useradd --create-home --shell /bin/bash anchor \
     && chown -R anchor:anchor /app
 USER anchor
 

@@ -1,28 +1,16 @@
-"""BM25 sparse retrieval, persisted to disk.
+"""Small-corpus lexical index with a replaceable JSON snapshot."""
 
-Why BM25 alongside dense retrieval: dense embeddings capture semantic
-similarity but miss exact keyword matches (acronyms, code identifiers,
-proper nouns). BM25 catches those. Fusing both gives noticeably better
-recall on technical documentation than either alone — see ADR-0001.
-"""
-
-import pickle
+import json
 import re
 from pathlib import Path
 
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Plus
 
 from anchor.config import get_settings
 from anchor.ingestion.chunker import Chunk
-from anchor.logging_config import get_logger
 from anchor.retrieval.vector_store import RetrievedChunk
 
-log = get_logger(__name__)
-
-# Simple whitespace + lowercase tokenizer. For technical text this is
-# usually preferable to heavy NLP tokenization that splits on punctuation
-# inside identifiers (e.g. snake_case, function.name).
-_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_TOKEN_RE = re.compile(r"\w+")
 
 
 def tokenize(text: str) -> list[str]:
@@ -30,99 +18,58 @@ def tokenize(text: str) -> list[str]:
 
 
 class BM25Index:
-    """In-memory BM25 index with disk persistence."""
+    """Rebuild on writes. Keep only the source rows on disk."""
 
     def __init__(self, persist_path: Path | None = None) -> None:
-        settings = get_settings()
-        self.persist_path = persist_path or settings.bm25_index_path
-        self._corpus: list[list[str]] = []
-        self._chunk_meta: list[dict[str, object]] = []
-        self._bm25: BM25Okapi | None = None
-        self._load()
+        self.persist_path = persist_path or get_settings().bm25_index_path
+        self.rows: dict[str, dict[str, str | int]] = {}
+        if self.persist_path.is_file():
+            self.rows = json.loads(self.persist_path.read_text(encoding="utf-8"))
+        self._fit()
 
-    def add(self, chunks: list[Chunk]) -> None:
-        """Append chunks to the BM25 corpus. Re-fits the index in place."""
-        if not chunks:
-            return
+    def _fit(self) -> None:
+        corpus = [tokenize(str(row["text"])) for row in self.rows.values()]
+        # Positive IDF keeps single-document matches. Zero delta keeps
+        # documents without any matching token at a zero score.
+        self._bm25 = BM25Plus(corpus, delta=0.0) if any(corpus) else None
 
-        # Replace any existing entries for these chunks (idempotency).
-        chunk_ids = {c.chunk_id for c in chunks}
-        keep_indices = [
-            i for i, meta in enumerate(self._chunk_meta) if meta["chunk_id"] not in chunk_ids
-        ]
-        self._corpus = [self._corpus[i] for i in keep_indices]
-        self._chunk_meta = [self._chunk_meta[i] for i in keep_indices]
+    def replace_document(self, doc_id: str, chunks: list[Chunk], source_path: str) -> None:
+        if any(c.doc_id != doc_id for c in chunks):
+            raise ValueError("Mismatched document IDs")
+        self.rows = {k: v for k, v in self.rows.items() if v["doc_id"] != doc_id}
+        self.add(chunks, source_path)
 
-        for chunk in chunks:
-            self._corpus.append(tokenize(chunk.text))
-            self._chunk_meta.append(
-                {
-                    "chunk_id": chunk.chunk_id,
-                    "doc_id": chunk.doc_id,
-                    "chunk_index": chunk.chunk_index,
-                    "text": chunk.text,
-                }
+    def add(self, chunks: list[Chunk], source_path: str = "") -> None:
+        for c in chunks:
+            self.rows[c.chunk_id] = dict(
+                doc_id=c.doc_id, chunk_index=c.chunk_index, text=c.text, source_path=source_path
             )
-
-        self._bm25 = BM25Okapi(self._corpus) if self._corpus else None
+        self._fit()
 
     def query(self, text: str, top_k: int = 10) -> list[RetrievedChunk]:
-        """Return top-k chunks by BM25 score for the query text."""
-        if self._bm25 is None or not self._corpus:
+        if self._bm25 is None or top_k <= 0:
             return []
-
-        tokens = tokenize(text)
-        if not tokens:
-            return []
-
-        scores = self._bm25.get_scores(tokens)
-        # argsort descending without numpy dependency leak in interface
-        indexed = sorted(enumerate(scores), key=lambda x: x[1], reverse=True)
-        top = indexed[:top_k]
-
-        # Filter out zero-score hits (no token overlap).
-        top = [(idx, score) for idx, score in top if score > 0]
-        if not top:
-            return []
-
-        # Normalize scores to [0, 1] using the max in the result set so they
-        # play well with cosine similarities during fusion.
-        max_score = top[0][1]
-
-        out: list[RetrievedChunk] = []
-        for idx, score in top:
-            meta = self._chunk_meta[idx]
+        scores = self._bm25.get_scores(tokenize(text))
+        pairs = sorted(zip(self.rows, scores, strict=True), key=lambda pair: -pair[1])
+        out = []
+        for key, score in pairs[:top_k]:
+            if score <= 0:
+                break
+            row = self.rows[key]
             out.append(
                 RetrievedChunk(
-                    chunk_id=str(meta["chunk_id"]),
-                    doc_id=str(meta["doc_id"]),
-                    chunk_index=int(meta["chunk_index"]),  # type: ignore[arg-type]
-                    text=str(meta["text"]),
-                    score=float(score) / float(max_score),
+                    chunk_id=key,
+                    doc_id=str(row["doc_id"]),
+                    chunk_index=int(row["chunk_index"]),
+                    text=str(row["text"]),
+                    score=float(score / pairs[0][1]),
+                    source_path=str(row["source_path"]),
                 )
             )
         return out
 
     def save(self) -> None:
-        """Persist the corpus and metadata to disk."""
         self.persist_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.persist_path.open("wb") as f:
-            pickle.dump(
-                {"corpus": self._corpus, "meta": self._chunk_meta},
-                f,
-                protocol=pickle.HIGHEST_PROTOCOL,
-            )
-        log.debug("bm25_saved", path=str(self.persist_path), size=len(self._corpus))
-
-    def _load(self) -> None:
-        if not self.persist_path.exists():
-            return
-        try:
-            with self.persist_path.open("rb") as f:
-                state = pickle.load(f)  # noqa: S301 — we control this file
-            self._corpus = state["corpus"]
-            self._chunk_meta = state["meta"]
-            self._bm25 = BM25Okapi(self._corpus) if self._corpus else None
-            log.debug("bm25_loaded", path=str(self.persist_path), size=len(self._corpus))
-        except (OSError, pickle.UnpicklingError, KeyError) as e:
-            log.warning("bm25_load_failed", path=str(self.persist_path), error=str(e))
+        tmp = self.persist_path.with_name(self.persist_path.name + ".tmp")
+        tmp.write_text(json.dumps(self.rows, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.persist_path)

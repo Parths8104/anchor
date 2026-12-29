@@ -1,32 +1,21 @@
-"""In-memory semantic cache for query → answer pairs.
-
-Why semantic (not exact-match): the same user often phrases the same
-question slightly differently across sessions. Exact string matching
-misses these; embedding-based similarity catches them without
-false-matching genuinely different questions if the threshold is set
-conservatively (default 0.95).
-
-Why in-memory: the cache is a latency + cost optimization, not a
-correctness requirement. Losing it on process restart is acceptable.
-For multi-instance deployments, this would move behind Redis — the
-interface below (`get` / `put`) is deliberately narrow so that swap
-is a focused change.
-"""
+"""Per-process similarity cache. Callers serialize access and invalidate on writes."""
 
 from collections import OrderedDict
 from dataclasses import dataclass
+
+from anchor.generation.generator import Citation
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two equal-length vectors."""
     if len(a) != len(b):
         raise ValueError(f"vector length mismatch: {len(a)} vs {len(b)}")
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     norm_a = sum(x * x for x in a) ** 0.5
     norm_b = sum(x * x for x in b) ** 0.5
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
-    return dot / (norm_a * norm_b)
+    return float(dot / (norm_a * norm_b))
 
 
 @dataclass(frozen=True)
@@ -36,6 +25,8 @@ class CacheEntry:
     query_text: str
     embedding: list[float]
     answer: str
+    citations: tuple[Citation, ...] = ()
+    top_k: int | None = None
 
 
 @dataclass(frozen=True)
@@ -49,8 +40,7 @@ class CacheHit:
 class SemanticCache:
     """LRU cache keyed on embedding cosine similarity.
 
-    Not thread-safe. Fine for the single-process FastAPI worker Anchor
-    ships with; would need a lock (or a swap to Redis) for multi-worker.
+    Access is serialized by the application lock. Each process owns a separate cache.
     """
 
     def __init__(
@@ -68,21 +58,24 @@ class SemanticCache:
 
         # OrderedDict preserves insertion order, which we use for LRU:
         # move_to_end on access, popitem(last=False) on eviction.
-        self._entries: OrderedDict[str, CacheEntry] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, int | None], CacheEntry] = OrderedDict()
 
         self._hits = 0
         self._misses = 0
+        self._evictions = 0
 
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, query_embedding: list[float]) -> CacheHit | None:
+    def get(self, query_embedding: list[float], *, top_k: int | None = None) -> CacheHit | None:
         """Return the best matching entry if similarity >= threshold."""
 
-        best_key: str | None = None
+        best_key: tuple[str, int | None] | None = None
         best_similarity = -1.0
 
         for key, entry in self._entries.items():
+            if entry.top_k != top_k:
+                continue
             sim = _cosine_similarity(
                 query_embedding,
                 entry.embedding,
@@ -109,39 +102,41 @@ class SemanticCache:
         query_text: str,
         query_embedding: list[float],
         answer: str,
+        *,
+        top_k: int | None = None,
+        citations: tuple[Citation, ...] = (),
     ) -> None:
         """Store an answer and evict the least-recently-used entry if full."""
 
         entry = CacheEntry(
             query_text=query_text,
-            embedding=query_embedding,
+            embedding=list(query_embedding),
+            top_k=top_k,
+            citations=citations,
             answer=answer,
         )
 
-        if query_text in self._entries:
-            del self._entries[query_text]
-
-        self._entries[query_text] = entry
+        key = (query_text, top_k)
+        self._entries[key] = entry
+        self._entries.move_to_end(key)
 
         while len(self._entries) > self.max_entries:
             self._entries.popitem(last=False)
+            self._evictions += 1
 
     def stats(self) -> dict[str, int | float]:
         """Return process-lifetime cache usage statistics."""
 
         total_lookups = self._hits + self._misses
 
-        hit_rate = (
-            self._hits / total_lookups
-            if total_lookups
-            else 0.0
-        )
+        hit_rate = self._hits / total_lookups if total_lookups else 0.0
 
         return {
             "entries": len(self._entries),
             "max_entries": self.max_entries,
             "hits": self._hits,
             "misses": self._misses,
+            "evictions": self._evictions,
             "hit_rate": round(hit_rate, 4),
         }
 

@@ -12,8 +12,8 @@ from pathlib import Path
 # Allow running as a top-level script without installing the package.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from anchor.ingestion.pipeline import IngestionPipeline  # noqa: E402
-from anchor.logging_config import configure_logging, get_logger  # noqa: E402
+from anchor.ingestion.pipeline import IngestionPipeline
+from anchor.logging_config import configure_logging, get_logger
 
 
 def main() -> int:

@@ -22,6 +22,7 @@ from anchor.retrieval.vector_store import RetrievedChunk
 log = get_logger(__name__)
 
 # Matches bracketed citations like [1], [2, 3], [4,5,6]
+REFUSAL = "I don't have enough information in the provided context to answer that."
 CITATION_PATTERN = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
@@ -54,13 +55,13 @@ class Generator:
     def __init__(self, model: str | None = None) -> None:
         settings = get_settings()
         self.model = model or settings.generation_model
-        self.client = OpenAI(api_key=settings.openai_api_key)
+        self.client = OpenAI(api_key=settings.openai_api_key, timeout=45.0, max_retries=1)
 
     def generate(self, question: str, chunks: list[RetrievedChunk]) -> GeneratedAnswer:
         """Generate a grounded answer for the question given retrieved chunks."""
         if not chunks:
             return GeneratedAnswer(
-                answer="I don't have enough information in the provided context to answer that.",
+                answer=REFUSAL,
                 citations=[],
                 used_chunks=[],
                 prompt_tokens=0,
@@ -81,7 +82,11 @@ class Generator:
         )
 
         answer_text = resp.choices[0].message.content or ""
+        if resp.choices[0].finish_reason != "stop" or not answer_text.strip():
+            raise ValueError("Incomplete generation")
         citations = self._parse_citations(answer_text, chunks)
+        if not citations and answer_text.strip() != REFUSAL:
+            raise ValueError("Missing citations")
 
         usage = resp.usage
         log.info(
@@ -127,8 +132,6 @@ class Generator:
                     )
                 )
             else:
-                # Model hallucinated a citation index — log it; surfaced
-                # later via the eval harness as a groundedness signal.
-                log.warning("invalid_citation_index", index=idx, chunks_available=len(chunks))
+                raise ValueError("Citation outside retrieved passages")
 
         return citations

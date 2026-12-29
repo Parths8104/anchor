@@ -13,10 +13,12 @@ Design choices:
     contextual logging.
 """
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from threading import RLock
 from typing import cast
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException
 
 from anchor.api.schemas import (
     CitationOut,
@@ -39,6 +41,7 @@ log = get_logger(__name__)
 class AppState:
     """Container for singletons. Attached to app.state at startup."""
 
+    lock: RLock
     pipeline: IngestionPipeline
     retriever: HybridRetriever
     generator: Generator
@@ -46,12 +49,15 @@ class AppState:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup/shutdown hook: build singletons once, share across requests."""
     configure_logging()
     log.info("starting_anchor")
 
+    if not get_settings().openai_api_key.strip():
+        raise RuntimeError("Set OPENAI_API_KEY before starting the API")
     state = AppState()
+    state.lock = RLock()
     state.pipeline = IngestionPipeline()
 
     # The retriever shares the same VectorStore + BM25 instances created
@@ -86,20 +92,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Anchor",
-    description="Production-grade RAG with citation tracing.",
+    description="Hybrid retrieval with citation tracing.",
     version="0.1.0",
     lifespan=lifespan,
 )
 
 
-def get_state(
-    app_instance: FastAPI = Depends(lambda: app),  # noqa: B008
-) -> AppState:
-    return cast(AppState, app_instance.state.singletons)
-
-
 @app.get("/health", response_model=HealthResponse, tags=["meta"])
-async def health() -> HealthResponse:
+def health() -> HealthResponse:
     state = cast(AppState, app.state.singletons)
 
     return HealthResponse(
@@ -113,50 +113,57 @@ async def health() -> HealthResponse:
     response_model=dict[str, int | float],
     tags=["meta"],
 )
-async def cache_diagnostics() -> dict[str, int | float]:
+def cache_diagnostics() -> dict[str, int | float]:
     """Return process-lifetime semantic-cache usage statistics."""
     state = cast(AppState, app.state.singletons)
-    return state.cache.stats()
+    with state.lock:
+        return state.cache.stats()
 
 
 @app.post("/query", response_model=QueryResponse, tags=["rag"])
-async def query(req: QueryRequest) -> QueryResponse:
+def query(req: QueryRequest) -> QueryResponse:
     state = cast(AppState, app.state.singletons)
+    with state.lock:
+        return _query(req, state)
+
+
+def _query(req: QueryRequest, state: AppState) -> QueryResponse:
     settings = get_settings()
 
     try:
         # Embed the question once — reused for cache lookup AND (on miss)
         # for dense retrieval, so we don't pay for two embed calls.
-        question_embedding = state.pipeline.embedder.embed(
-            [req.question]
-        )[0]
+        question_embedding = state.pipeline.embedder.embed([req.question])[0]
 
+        k = req.top_k or settings.rerank_top_k
         # Cache check. On hit, return the stored answer without running
         # retrieval or generation.
         if settings.cache_enabled:
-            hit = state.cache.get(question_embedding)
+            hit = state.cache.get(question_embedding, top_k=k)
 
             if hit is not None:
                 log.info(
                     "cache_hit",
                     similarity=round(hit.similarity, 4),
-                    cached_query=hit.entry.query_text,
                 )
 
                 return QueryResponse(
                     answer=hit.entry.answer,
-                    citations=[],
+                    citations=[
+                        CitationOut.model_validate(c, from_attributes=True)
+                        for c in hit.entry.citations
+                    ],
                     diagnostics={
                         "cache_hit": "true",
                         "cache_similarity": f"{hit.similarity:.4f}",
-                        "cached_query": hit.entry.query_text,
                     },
                 )
 
         # Cache miss: run the full pipeline.
         retrieval = state.retriever.retrieve(
             req.question,
-            top_k=req.top_k,
+            top_k=k,
+            query_embedding=question_embedding,
         )
         answer = state.generator.generate(
             req.question,
@@ -164,8 +171,10 @@ async def query(req: QueryRequest) -> QueryResponse:
         )
 
         # Populate cache so subsequent similar queries hit.
-        if settings.cache_enabled:
+        if settings.cache_enabled and answer.citations:
             state.cache.put(
+                top_k=k,
+                citations=tuple(answer.citations),
                 query_text=req.question,
                 query_embedding=question_embedding,
                 answer=answer.answer,
@@ -174,7 +183,6 @@ async def query(req: QueryRequest) -> QueryResponse:
     except Exception as e:
         log.error(
             "query_failed",
-            error=str(e),
             error_type=type(e).__name__,
         )
         raise HTTPException(
@@ -211,20 +219,22 @@ async def query(req: QueryRequest) -> QueryResponse:
     response_model=IngestResponse,
     tags=["ingestion"],
 )
-async def ingest_text(req: IngestTextRequest) -> IngestResponse:
+def ingest_text(req: IngestTextRequest) -> IngestResponse:
     state = cast(AppState, app.state.singletons)
 
     try:
-        count = state.pipeline.ingest_text(
-            doc_id=req.doc_id,
-            text=req.text,
-            source_path=req.source_path,
-        )
+        with state.lock:
+            # Even a partially failed index write must invalidate old answers.
+            state.cache.clear()
+            count = state.pipeline.ingest_text(
+                doc_id=req.doc_id,
+                text=req.text,
+                source_path=req.source_path,
+            )
 
     except Exception as e:
         log.error(
             "ingest_failed",
-            error=str(e),
             error_type=type(e).__name__,
         )
         raise HTTPException(

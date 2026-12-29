@@ -42,14 +42,9 @@ class Settings(BaseSettings):
     chunk_tokens: int = Field(default=512, alias="ANCHOR_CHUNK_TOKENS")
     chunk_overlap_tokens: int = Field(default=64, alias="ANCHOR_CHUNK_OVERLAP_TOKENS")
 
-    retrieval_top_k: int = Field(default=10, alias="ANCHOR_RETRIEVAL_TOP_K")
-    rerank_top_k: int = Field(default=4, alias="ANCHOR_RERANK_TOP_K")
-    dense_weight: float = Field(
-        default=0.5,
-        alias="ANCHOR_DENSE_WEIGHT",
-        description="Weight of dense scores in hybrid fusion (BM25 weight = 1 - dense_weight).",
-    )
-    
+    retrieval_top_k: int = Field(default=10, ge=1, alias="ANCHOR_RETRIEVAL_TOP_K")
+    rerank_top_k: int = Field(default=4, ge=1, alias="ANCHOR_RERANK_TOP_K")
+
     # ------------------------------------------------------------------
     # Semantic cache
     # ------------------------------------------------------------------
@@ -70,13 +65,13 @@ class Settings(BaseSettings):
         ge=0.0,
         le=1.0,
         description=(
-            "Cosine similarity threshold for a cache hit. 1.0 means exact match only; "
+            "Cosine similarity threshold for a cache hit. 1.0 requires aligned vectors; "
             "lower values return cached answers for paraphrased queries."
         ),
     )
 
     vector_db_path: Path = Field(default=Path("./.chroma"), alias="ANCHOR_VECTOR_DB_PATH")
-    bm25_index_path: Path = Field(default=Path("./.bm25.pkl"), alias="ANCHOR_BM25_INDEX_PATH")
+    bm25_index_path: Path = Field(default=Path("./.bm25.json"), alias="ANCHOR_BM25_INDEX_PATH")
 
     log_level: str = Field(default="INFO", alias="ANCHOR_LOG_LEVEL")
 

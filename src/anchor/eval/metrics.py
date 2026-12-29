@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from openai import OpenAI
 
 from anchor.config import get_settings
-from anchor.generation.generator import Citation
+from anchor.generation.generator import REFUSAL, Citation
 from anchor.logging_config import get_logger
 
 log = get_logger(__name__)
@@ -47,12 +47,12 @@ class EvalMetrics:
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two vectors."""
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = sum(x * x for x in a) ** 0.5
     nb = sum(x * x for x in b) ** 0.5
     if na == 0 or nb == 0:
         return 0.0
-    return dot / (na * nb)
+    return float(dot / (na * nb))
 
 
 def embed_text(text: str, client: OpenAI | None = None) -> list[float]:
@@ -85,7 +85,7 @@ Reply with exactly one word: YES or NO.\
 def judge_groundedness(answer: str, citations: list[Citation]) -> bool:
     """LLM-as-judge: is the answer grounded in the cited passages?"""
     settings = get_settings()
-    if answer.strip().lower().startswith(REFUSAL_MARKER):
+    if answer.strip() == REFUSAL:
         # Correctly refusing is by definition grounded.
         return True
     if not citations:
@@ -108,7 +108,7 @@ def judge_groundedness(answer: str, citations: list[Citation]) -> bool:
         temperature=0,
     )
     verdict = (resp.choices[0].message.content or "").strip().upper()
-    return verdict.startswith("YES")
+    return verdict == "YES"
 
 
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
@@ -121,7 +121,7 @@ def citation_coverage(answer: str) -> float:
     Returns 1.0 for refusal answers (no claims need citation), and for
     answers with no detectable sentences.
     """
-    if answer.strip().lower().startswith(REFUSAL_MARKER):
+    if answer.strip() == REFUSAL:
         return 1.0
 
     sentences = [s.strip() for s in SENTENCE_SPLIT.split(answer) if s.strip()]

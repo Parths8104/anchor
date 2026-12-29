@@ -34,5 +34,6 @@ Thumbs.db
 # Anchor runtime artifacts
 .chroma/
 .bm25.pkl
+.bm25.json
 evals/reports/*.json
 !evals/reports/.gitkeep

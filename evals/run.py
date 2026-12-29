@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from anchor.eval.harness import EvalHarness, write_report  # noqa: E402
-from anchor.logging_config import configure_logging, get_logger  # noqa: E402
+from anchor.eval.harness import EvalHarness, write_report
+from anchor.logging_config import configure_logging, get_logger
 
 
 def main() -> int:
@@ -50,7 +50,7 @@ def main() -> int:
     for k, v in summary.items():
         print(f"  {k:>18}: {v}")
     print(f"\nReport: {report_path}")
-    return 0
+    return 0 if results and all(r.metrics.passed for r in results) else 1
 
 
 if __name__ == "__main__":

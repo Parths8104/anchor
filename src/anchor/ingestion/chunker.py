@@ -35,7 +35,7 @@ class TokenChunker:
     """Chunks text by token count with optional sliding-window overlap.
 
     Uses tiktoken's cl100k_base encoding by default (the encoding used by
-    GPT-4 / GPT-4o / text-embedding-3-* models).
+    GPT-4 / text-embedding-3-* models).
     """
 
     def __init__(
@@ -58,7 +58,7 @@ class TokenChunker:
         return list(self._chunk_iter(doc_id, text))
 
     def _chunk_iter(self, doc_id: str, text: str) -> Iterator[Chunk]:
-        tokens = self.encoder.encode(text)
+        tokens = self.encoder.encode_ordinary(text)
         if not tokens:
             return
 
