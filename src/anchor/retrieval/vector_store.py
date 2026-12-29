@@ -1,14 +1,9 @@
-"""Vector store wrapper over ChromaDB.
-
-Why ChromaDB: embedded, single-file persistence, no separate server
-process. Good for portfolio / demo deployments. The interface here is
-narrow enough that swapping in Pinecone, Weaviate, or pgvector later is
-a focused change rather than a rewrite.
-"""
+"""Persistent Chroma collection with application-supplied embeddings."""
 
 from dataclasses import dataclass
 
 import chromadb
+import numpy as np
 from chromadb.config import Settings as ChromaSettings
 
 from anchor.config import get_settings
@@ -64,7 +59,7 @@ class VectorStore:
 
         self.collection.upsert(
             ids=[c.chunk_id for c in chunks],
-            embeddings=embeddings,
+            embeddings=np.asarray(embeddings, dtype=np.float32),
             documents=[c.text for c in chunks],
             metadatas=[
                 {
@@ -83,14 +78,20 @@ class VectorStore:
             return []
 
         result = self.collection.query(
-            query_embeddings=[embedding],
+            query_embeddings=np.asarray([embedding], dtype=np.float32),
             n_results=min(top_k, self.collection.count()),
         )
 
         ids = result["ids"][0]
+        if (
+            result["documents"] is None
+            or result["metadatas"] is None
+            or result["distances"] is None
+        ):
+            raise ValueError("Incomplete vector query result")
         docs = result["documents"][0]
         metas = result["metadatas"][0]
-        # Chroma returns cosine distance; convert to similarity in [0, 1].
+        # Chroma returns cosine distance; convert to similarity in [-1, 1].
         distances = result["distances"][0]
 
         out: list[RetrievedChunk] = []
@@ -99,13 +100,17 @@ class VectorStore:
                 RetrievedChunk(
                     chunk_id=chunk_id,
                     doc_id=str(meta["doc_id"]),
-                    chunk_index=int(meta["chunk_index"]),
+                    chunk_index=int(str(meta["chunk_index"])),
                     text=doc,
                     score=1.0 - float(dist),
                     source_path=str(meta.get("source_path", "")),
                 )
             )
         return out
+
+    def delete_chunks(self, ids: list[str]) -> None:
+        if ids:
+            self.collection.delete(ids=ids)
 
     def delete_by_doc(self, doc_id: str) -> None:
         """Remove all chunks for a given doc_id (used for idempotent re-ingest)."""
@@ -115,13 +120,15 @@ class VectorStore:
         """Return all chunks indexed for a doc_id (diagnostic)."""
         result = self.collection.get(where={"doc_id": doc_id})
         chunks: list[Chunk] = []
+        if result["documents"] is None or result["metadatas"] is None:
+            raise ValueError("Incomplete document result")
         for doc, meta in zip(result["documents"], result["metadatas"], strict=True):
             chunks.append(
                 Chunk(
                     doc_id=str(meta["doc_id"]),
-                    chunk_index=int(meta["chunk_index"]),
+                    chunk_index=int(str(meta["chunk_index"])),
                     text=doc,
-                    token_count=int(meta.get("token_count", 0)),
+                    token_count=int(str(meta.get("token_count", 0))),
                 )
             )
         return chunks

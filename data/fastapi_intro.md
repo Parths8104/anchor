@@ -14,9 +14,11 @@ from pydantic import BaseModel
 
 app = FastAPI()
 
+
 class Item(BaseModel):
     name: str
     price: float
+
 
 @app.post("/items")
 async def create_item(item: Item) -> Item:
@@ -30,6 +32,7 @@ FastAPI provides dependency injection through the `Depends()` function. You decl
 ```python
 from fastapi import Depends
 
+
 def get_db():
     db = SessionLocal()
     try:
@@ -37,8 +40,9 @@ def get_db():
     finally:
         db.close()
 
+
 @app.get("/users")
-async def list_users(db = Depends(get_db)):
+async def list_users(db=Depends(get_db)):
     return db.query(User).all()
 ```
 

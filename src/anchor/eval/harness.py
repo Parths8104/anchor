@@ -21,7 +21,7 @@ from anchor.eval.metrics import (
     embed_text,
     judge_groundedness,
 )
-from anchor.generation.generator import Generator
+from anchor.generation.generator import REFUSAL, Generator
 from anchor.logging_config import get_logger
 from anchor.retrieval.hybrid import HybridRetriever
 
@@ -82,6 +82,7 @@ class EvalHarness:
 
         passed = (
             similarity >= case.similarity_threshold
+            and (answer.answer.strip() == REFUSAL) == (case.reference_answer.strip() == REFUSAL)
             and grounded
             and coverage >= case.coverage_threshold
         )

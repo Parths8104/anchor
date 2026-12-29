@@ -28,14 +28,13 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Lint with ruff
-        run: ruff check src tests
+        run: ruff check src tests scripts evals
 
       - name: Type-check with mypy
         run: mypy src
-        continue-on-error: true
 
       - name: Run unit tests
-        run: pytest tests/ -v --cov=anchor
+        run: pytest tests/ -v --cov=anchor --cov-report=html
 
       - name: Upload coverage
         if: matrix.python-version == '3.11'

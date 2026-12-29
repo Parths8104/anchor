@@ -1,13 +1,4 @@
-"""Batched embedding generation with the OpenAI API.
-
-Why batched: OpenAI's embeddings endpoint accepts arrays. Batching gives
-a 5-10x throughput improvement vs one-call-per-chunk and reduces cost
-overhead from request setup.
-
-Why retries: network blips happen. We retry on transient errors with
-exponential backoff. Retries are bounded to avoid runaway loops on
-permanent failures (auth, bad model name).
-"""
+"""Batch embeddings with bounded connection and rate-limit retries."""
 
 import time
 from collections.abc import Sequence
@@ -33,7 +24,7 @@ class Embedder:
         settings = get_settings()
         self.model = model or settings.embedding_model
         self.batch_size = batch_size
-        self.client = OpenAI(api_key=settings.openai_api_key)
+        self.client = OpenAI(api_key=settings.openai_api_key, max_retries=0, timeout=30.0)
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed a sequence of texts, batching under the hood.
@@ -64,21 +55,25 @@ class Embedder:
         for attempt in range(MAX_RETRIES):
             try:
                 resp = self.client.embeddings.create(model=self.model, input=list(batch))
-                return [item.embedding for item in resp.data]
+                ordered = sorted(resp.data, key=lambda item: item.index)
+                if [item.index for item in ordered] != list(range(len(batch))):
+                    raise ValueError("Unexpected embedding indices")
+                return [item.embedding for item in ordered]
             except (RateLimitError, APIConnectionError) as e:
                 last_error = e
                 log.warning(
                     "embed_retry",
                     attempt=attempt + 1,
                     max_retries=MAX_RETRIES,
-                    error=str(e),
+                    error_type=type(e).__name__,
                     backoff_sec=backoff,
                 )
-                time.sleep(backoff)
+                if attempt + 1 < MAX_RETRIES:
+                    time.sleep(backoff)
                 backoff *= 2
             except APIError as e:
                 # 4xx errors are unlikely to succeed on retry — fail fast.
-                log.error("embed_permanent_error", error=str(e))
+                log.error("embed_permanent_error", error_type=type(e).__name__)
                 raise
 
         assert last_error is not None  # for type-checker

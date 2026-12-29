@@ -10,11 +10,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from anchor.generation.generator import Generator  # noqa: E402
-from anchor.logging_config import configure_logging  # noqa: E402
-from anchor.retrieval.hybrid import HybridRetriever  # noqa: E402
+from anchor.generation.generator import Generator
+from anchor.logging_config import configure_logging
+from anchor.retrieval.hybrid import HybridRetriever
 
-# USD per token, matching OpenAI's public pricing as of mid-2026.
+# USD per token, illustrative estimates only.
 # Kept as a small local table so this script has no runtime dependency
 # on the main pricing module.
 PRICING = {
@@ -35,7 +35,9 @@ def cost_for(model: str, prompt_tokens: int, completion_tokens: int) -> float:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ask Anchor a question.")
     parser.add_argument("question", type=str, help="The question to ask.")
-    parser.add_argument("--top-k", type=int, default=None, help="Override retrieved chunks count.")
+    parser.add_argument(
+        "--top-k", type=int, default=None, choices=range(1, 21), help="Number of passages."
+    )
     args = parser.parse_args()
 
     configure_logging()
@@ -58,15 +60,15 @@ def main() -> int:
         snippet = c.text[:120].replace("\n", " ")
         print(f"  [{c.index}] {c.chunk_id}: {snippet}...")
     print("\nDIAGNOSTICS:")
-     print(f"  dense retrieved : {retrieval.dense_count}")
-     print(f"  bm25 retrieved  : {retrieval.bm25_count}")
-     print(f"  chunks used     : {len(retrieval.chunks)}")
-     print(f"  prompt tokens   : {answer.prompt_tokens}")
-     print(f"  completion tok. : {answer.completion_tokens}")
-     print(f"  model           : {answer.model}")
-     generation_cost = cost_for(answer.model, answer.prompt_tokens, answer.completion_tokens)
-     print(f"  est. cost (USD) : ${generation_cost:.6f}")
-     return 0
+    print(f"  dense retrieved : {retrieval.dense_count}")
+    print(f"  bm25 retrieved  : {retrieval.bm25_count}")
+    print(f"  chunks used     : {len(retrieval.chunks)}")
+    print(f"  prompt tokens   : {answer.prompt_tokens}")
+    print(f"  completion tok. : {answer.completion_tokens}")
+    print(f"  model           : {answer.model}")
+    generation_cost = cost_for(answer.model, answer.prompt_tokens, answer.completion_tokens)
+    print(f"  est. cost (USD) : ${generation_cost:.6f}")
+    return 0
 
 
 if __name__ == "__main__":

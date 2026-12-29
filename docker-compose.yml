@@ -4,11 +4,14 @@ services:
     image: anchor:latest
     container_name: anchor-api
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
+    environment:
+      ANCHOR_VECTOR_DB_PATH: /app/state/chroma
+      ANCHOR_BM25_INDEX_PATH: /app/state/bm25.json
     volumes:
-      - anchor-data:/app/.chroma
+      - anchor-data:/app/state
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]

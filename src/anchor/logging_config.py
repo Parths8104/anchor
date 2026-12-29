@@ -7,6 +7,7 @@ Datadog, Loki) without parse-regex gymnastics.
 
 import logging
 import sys
+from typing import cast
 
 import structlog
 
@@ -44,4 +45,4 @@ def configure_logging() -> None:
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
     """Return a structured logger, defaulting to the calling module's name."""
-    return structlog.get_logger(name)
+    return cast(structlog.stdlib.BoundLogger, structlog.get_logger(name))

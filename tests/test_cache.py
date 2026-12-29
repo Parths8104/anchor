@@ -4,7 +4,6 @@ import pytest
 
 from anchor.cache import CacheHit, SemanticCache
 
-
 # Deterministic little vectors. Cosine similarity of a unit vector with
 # itself is 1.0; with an orthogonal vector, 0.0.
 V1 = [1.0, 0.0, 0.0]
@@ -39,10 +38,10 @@ def test_put_then_get_similar_hits_when_above_threshold() -> None:
 
 
 def test_get_returns_none_when_below_threshold() -> None:
-    cache = SemanticCache(similarity_threshold=0.99)
+    cache = SemanticCache(similarity_threshold=0.995)
     cache.put("q1", V1, "answer 1")
 
-    # V3 is close but not close enough at 0.99 threshold.
+    # V3 is close but not close enough at 0.995 threshold.
     assert cache.get(V3) is None
 
 

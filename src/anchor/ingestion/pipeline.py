@@ -66,15 +66,14 @@ class IngestionPipeline:
         """Ingest raw text under a given doc_id. Returns number of chunks."""
         chunks = self.chunker.chunk(doc_id, text)
         if not chunks:
-            log.warning("empty_document", doc_id=doc_id)
-            return 0
-
-        # Idempotency: remove any existing chunks for this doc_id first.
-        self.vector_store.delete_by_doc(doc_id)
+            raise ValueError("Cannot index an empty document")
 
         embeddings = self.embedder.embed([c.text for c in chunks])
+        old = self.vector_store.list_by_doc(doc_id)
         self.vector_store.add(chunks=chunks, embeddings=embeddings, source_path=source_path)
-        self.bm25.add(chunks)
+        keep = {chunk.chunk_id for chunk in chunks}
+        self.vector_store.delete_chunks([c.chunk_id for c in old if c.chunk_id not in keep])
+        self.bm25.replace_document(doc_id, chunks, source_path)
         self.bm25.save()
 
         log.info("ingested_doc", doc_id=doc_id, chunks=len(chunks))

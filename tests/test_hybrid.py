@@ -8,7 +8,7 @@ def _chunk(chunk_id: str, score: float = 0.5) -> RetrievedChunk:
     return RetrievedChunk(
         chunk_id=chunk_id,
         doc_id="doc1",
-        chunk_index=int(chunk_id.split("-")[-1]),
+        chunk_index=0,
         text=f"text for {chunk_id}",
         score=score,
     )
